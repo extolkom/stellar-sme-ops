@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Environment & secrets (NEVER commit real values or keys)
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editor / OS
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+
+# Rust / Soroban
+contracts/target/
+**/target/
+*.wasm
+.stellar/
+
+# Supabase local artifacts
+supabase/.branches/
+supabase/.temp/
+
+# Coverage
+coverage/
