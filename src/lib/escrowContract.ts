@@ -103,7 +103,7 @@ export async function createEscrowOnChain(params: {
   milestoneDueTimestamps: bigint[];
 }): Promise<TxResult<bigint>> {
   const arbiterVal = params.arbiter
-    ? nativeToScVal(new Address(params.arbiter), { type: 'address' })
+    ? new Address(params.arbiter).toScVal()
     : xdr.ScVal.scvVoid();
 
   const amountsVec = xdr.ScVal.scvVec(
@@ -204,21 +204,38 @@ export async function refundMilestoneOnChain(
 }
 
 function mapEscrowStatus(raw: unknown): EscrowStatus {
+  if (typeof raw === 'number' || typeof raw === 'bigint') {
+    const code = Number(raw);
+    if (code === 1) return 'funded';
+    if (code === 2) return 'disputed';
+    if (code === 3) return 'completed';
+    if (code === 4) return 'closed';
+    return 'created';
+  }
   const s = String(raw ?? 'Created').toLowerCase();
-  if (s.includes('funded')) return 'funded';
-  if (s.includes('disputed')) return 'disputed';
-  if (s.includes('completed')) return 'completed';
-  if (s.includes('closed')) return 'closed';
+  if (s === '1' || s.includes('funded')) return 'funded';
+  if (s === '2' || s.includes('disputed')) return 'disputed';
+  if (s === '3' || s.includes('completed')) return 'completed';
+  if (s === '4' || s.includes('closed')) return 'closed';
   return 'created';
 }
 
 function mapMilestoneStatus(raw: unknown): MilestoneStatus {
+  if (typeof raw === 'number' || typeof raw === 'bigint') {
+    const code = Number(raw);
+    if (code === 1) return 'submitted';
+    if (code === 2) return 'approved';
+    if (code === 3) return 'released';
+    if (code === 4) return 'disputed';
+    if (code === 5) return 'refunded';
+    return 'pending';
+  }
   const s = String(raw ?? 'Pending').toLowerCase();
-  if (s.includes('submitted')) return 'submitted';
-  if (s.includes('approved')) return 'approved';
-  if (s.includes('released')) return 'released';
-  if (s.includes('disputed')) return 'disputed';
-  if (s.includes('refunded')) return 'refunded';
+  if (s === '1' || s.includes('submitted')) return 'submitted';
+  if (s === '2' || s.includes('approved')) return 'approved';
+  if (s === '3' || s.includes('released')) return 'released';
+  if (s === '4' || s.includes('disputed')) return 'disputed';
+  if (s === '5' || s.includes('refunded')) return 'refunded';
   return 'pending';
 }
 

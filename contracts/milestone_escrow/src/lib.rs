@@ -49,6 +49,12 @@ impl MilestoneEscrowContract {
             return Err(EscrowError::InvalidParties);
         }
 
+        if let Some(ref arbiter_addr) = arbiter {
+            if *arbiter_addr == buyer || *arbiter_addr == vendor {
+                return Err(EscrowError::InvalidParties);
+            }
+        }
+
         let count = milestone_amounts.len();
         if count == 0 || count > MAX_MILESTONES || count != milestone_due_ts.len() {
             return Err(EscrowError::InvalidMilestones);
@@ -369,7 +375,11 @@ impl MilestoneEscrowContract {
         Ok(())
     }
 
-    /// Buyer (after `due_ts`) or Vendor (voluntary cancellation) refunds an unsettled milestone back to the buyer.
+    /// Explicit refund policy:
+    /// - Buyer may refund ONLY a `Pending` milestone once `ledger.timestamp >= due_ts`
+    ///   (vendor failed to submit by deadline). Buyers CANNOT reclaim funds once a
+    ///   milestone is `Submitted` — they must approve, reject, or raise a dispute.
+    /// - Vendor may voluntarily refund a `Pending` or `Submitted` milestone at any time.
     pub fn refund_milestone(
         env: Env,
         caller: Address,
@@ -394,12 +404,17 @@ impl MilestoneEscrowContract {
             .get(milestone_index)
             .ok_or(EscrowError::InvalidMilestoneIndex)?;
 
-        if milestone.status != MilestoneStatus::Pending && milestone.status != MilestoneStatus::Submitted {
+        if is_buyer {
+            if milestone.status != MilestoneStatus::Pending {
+                return Err(EscrowError::InvalidMilestoneStatus);
+            }
+            if env.ledger().timestamp() < milestone.due_ts {
+                return Err(EscrowError::RefundNotAllowedYet);
+            }
+        } else if milestone.status != MilestoneStatus::Pending
+            && milestone.status != MilestoneStatus::Submitted
+        {
             return Err(EscrowError::InvalidMilestoneStatus);
-        }
-
-        if is_buyer && env.ledger().timestamp() < milestone.due_ts {
-            return Err(EscrowError::RefundNotAllowedYet);
         }
 
         let refund_amount = milestone.amount;

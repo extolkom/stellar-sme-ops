@@ -307,3 +307,81 @@ fn test_refund_safety_and_unauthorized_caller() {
     assert_eq!(ctx.token_client.balance(&ctx.buyer), 300_000_000);
     assert_eq!(ctx.token_client.balance(&ctx.contract_id), 0);
 }
+
+#[test]
+fn test_buyer_cannot_refund_submitted_milestone_after_deadline() {
+    let ctx = setup(300_000_000);
+    let escrow_id = ctx.client.create_escrow(
+        &ctx.buyer,
+        &ctx.vendor,
+        &Some(ctx.arbiter.clone()),
+        &ctx.token_id,
+        &vec![&ctx.env, 300_000_000i128],
+        &vec![&ctx.env, 5_000u64],
+    );
+    ctx.client.fund_escrow(&escrow_id);
+
+    // Vendor submits before deadline
+    ctx.env.ledger().with_mut(|l| l.timestamp = 4_000);
+    ctx.client
+        .submit_milestone(&escrow_id, &0, &sample_hash(&ctx.env, 42), &None);
+
+    // Deadline passes: buyer MUST NOT be allowed to reclaim already-submitted milestone
+    ctx.env.ledger().with_mut(|l| l.timestamp = 6_000);
+    assert_eq!(
+        ctx.client.try_refund_milestone(&ctx.buyer, &escrow_id, &0),
+        Err(Ok(EscrowError::InvalidMilestoneStatus))
+    );
+
+    // Funds remain safely locked in contract
+    assert_eq!(ctx.token_client.balance(&ctx.contract_id), 300_000_000);
+    assert_eq!(ctx.token_client.balance(&ctx.buyer), 0);
+}
+
+#[test]
+fn test_vendor_can_voluntarily_refund_submitted_milestone() {
+    let ctx = setup(250_000_000);
+    let escrow_id = ctx.client.create_escrow(
+        &ctx.buyer,
+        &ctx.vendor,
+        &None,
+        &ctx.token_id,
+        &vec![&ctx.env, 250_000_000i128],
+        &vec![&ctx.env, 9_000u64],
+    );
+    ctx.client.fund_escrow(&escrow_id);
+    ctx.client
+        .submit_milestone(&escrow_id, &0, &sample_hash(&ctx.env, 11), &None);
+
+    ctx.client.refund_milestone(&ctx.vendor, &escrow_id, &0);
+    assert_eq!(ctx.token_client.balance(&ctx.buyer), 250_000_000);
+    assert_eq!(ctx.token_client.balance(&ctx.contract_id), 0);
+    assert_eq!(ctx.client.get_escrow(&escrow_id).status, EscrowStatus::Closed);
+}
+
+#[test]
+fn test_arbiter_cannot_be_buyer_or_vendor() {
+    let ctx = setup(100_000_000);
+    assert_eq!(
+        ctx.client.try_create_escrow(
+            &ctx.buyer,
+            &ctx.vendor,
+            &Some(ctx.buyer.clone()),
+            &ctx.token_id,
+            &vec![&ctx.env, 100_000_000i128],
+            &vec![&ctx.env, 5_000u64],
+        ),
+        Err(Ok(EscrowError::InvalidParties))
+    );
+    assert_eq!(
+        ctx.client.try_create_escrow(
+            &ctx.buyer,
+            &ctx.vendor,
+            &Some(ctx.vendor.clone()),
+            &ctx.token_id,
+            &vec![&ctx.env, 100_000_000i128],
+            &vec![&ctx.env, 5_000u64],
+        ),
+        Err(Ok(EscrowError::InvalidParties))
+    );
+}

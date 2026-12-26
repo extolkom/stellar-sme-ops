@@ -285,10 +285,10 @@ export function EscrowDetail({
             const canRelease = funded && m.status === 'approved' && isBuyer;
             const dueDate = new Date(m.dueDate);
             const pastDue = Date.now() >= dueDate.getTime();
-            const canRefund =
-              funded &&
-              (m.status === 'pending' || m.status === 'submitted') &&
-              ((isBuyer && pastDue) || isVendor);
+            const buyerCanRefund = isBuyer && m.status === 'pending' && pastDue;
+            const vendorCanRefund =
+              isVendor && (m.status === 'pending' || m.status === 'submitted');
+            const canRefund = funded && (buyerCanRefund || vendorCanRefund);
 
             return (
               <div
@@ -430,7 +430,7 @@ export function EscrowDetail({
                         </button>
                       )}
 
-                      {canRefund && escrow.dataSource === 'sample' && (
+                      {canRefund && (
                         <button
                           type="button"
                           onClick={() => handlers.onRefund(escrow, m)}
