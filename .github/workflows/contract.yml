@@ -1,0 +1,85 @@
+name: Soroban Contract CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'contracts/**'
+      - '.github/workflows/contract.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'contracts/**'
+      - '.github/workflows/contract.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  STELLAR_CLI_VERSION: v30.1.0
+  WASM_PATH: contracts/target/wasm32v1-none/release/milestone_escrow.wasm
+
+jobs:
+  test-and-build:
+    name: Test & Build milestone_escrow
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable with wasm32v1-none target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32v1-none
+
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            contracts/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('contracts/**/Cargo.toml', 'contracts/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Install Stellar CLI (${{ env.STELLAR_CLI_VERSION }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          ARCHIVE="stellar-cli-${STELLAR_CLI_VERSION#v}-x86_64-unknown-linux-gnu.tar.gz"
+          URL="https://github.com/stellar/stellar-cli/releases/download/${STELLAR_CLI_VERSION}/${ARCHIVE}"
+          curl -fsSL "$URL" -o "/tmp/${ARCHIVE}"
+          tar -xzf "/tmp/${ARCHIVE}" -C /usr/local/bin stellar
+          rm -f "/tmp/${ARCHIVE}"
+          stellar --version
+
+      - name: Run contract unit tests
+        working-directory: contracts
+        run: cargo test -- --nocapture
+
+      - name: Build Soroban contract WASM
+        working-directory: contracts
+        run: stellar contract build
+
+      - name: Verify WASM artifact exists and is non-empty
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s "${WASM_PATH}" ]; then
+            echo "ERROR: Expected non-empty WASM artifact at ${WASM_PATH}"
+            exit 1
+          fi
+          ls -lh "${WASM_PATH}"
+          sha256sum "${WASM_PATH}"
+
+      - name: Upload milestone_escrow WASM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: milestone-escrow-wasm
+          path: ${{ env.WASM_PATH }}
+          if-no-files-found: error
+          retention-days: 30
