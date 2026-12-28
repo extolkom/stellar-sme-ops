@@ -21,12 +21,15 @@ import {
   approveAndReleaseOnChain,
   approveMilestoneOnChain,
   createEscrowOnChain,
+  fetchAllEscrowsFromChain,
   fetchEscrowFromChain,
   fundEscrowOnChain,
   isValidContractId,
+  raiseDisputeOnChain,
   refundMilestoneOnChain,
   rejectMilestoneOnChain,
   releaseMilestoneOnChain,
+  resolveDisputeOnChain,
   submitMilestoneOnChain,
 } from './lib/escrowContract';
 import { getContractExplorerUrl, getTxExplorerUrl, shortenAddress } from './lib/explorer';
@@ -93,6 +96,34 @@ export function App() {
     setToast(next);
   }
 
+  async function loadLiveEscrows(sourceAddress: string) {
+    if (!contractConfigured) return;
+    try {
+      const onChain = await fetchAllEscrowsFromChain(sourceAddress);
+      setLiveEscrows((prev) => {
+        const metaById = new Map(prev.map((e) => [e.id, e]));
+        return onChain.map((e) => {
+          const existing = metaById.get(e.id);
+          if (!existing) return e;
+          return {
+            ...e,
+            title: existing.title,
+            description: existing.description,
+            vendorName: existing.vendorName,
+            milestones: e.milestones.map((m, idx) => ({
+              ...m,
+              title: existing.milestones[idx]?.title ?? m.title,
+              submissionNote: existing.milestones[idx]?.submissionNote ?? m.submissionNote,
+              rejectionReason: existing.milestones[idx]?.rejectionReason ?? m.rejectionReason,
+            })),
+          };
+        });
+      });
+    } catch {
+      // Keep UI responsive if RPC read fails transiently
+    }
+  }
+
   async function handleConnectWallet() {
     setConnecting(true);
     try {
@@ -103,6 +134,9 @@ export function App() {
         title: session.isTestnet ? 'Freighter connected on Testnet' : 'Switch Freighter to Testnet',
         detail: shortenAddress(session.address, 8, 6),
       });
+      if (session.isTestnet) {
+        await loadLiveEscrows(session.address);
+      }
     } catch (err) {
       notify({
         tone: 'error',
@@ -551,6 +585,139 @@ export function App() {
         notify({
           tone: 'error',
           title: 'Refund failed',
+          detail: err instanceof Error ? err.message : 'Transaction failed.',
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+
+    async onRaiseDispute(escrow, milestone) {
+      setBusyAction(`ms-${milestone.onChainIndex}`);
+      try {
+        let txHash: string | undefined;
+        if (escrow.dataSource === 'testnet') {
+          if (!wallet || escrow.onChainEscrowId === null) {
+            throw new Error('Connect Freighter wallet to raise a dispute on Testnet.');
+          }
+          const res = await raiseDisputeOnChain(
+            wallet.address,
+            escrow.onChainEscrowId,
+            milestone.onChainIndex
+          );
+          txHash = res.txHash;
+        }
+        updateEscrowList(escrow.dataSource, (prev) =>
+          prev.map((e) =>
+            e.id !== escrow.id
+              ? e
+              : {
+                  ...e,
+                  status: 'disputed',
+                  milestones: e.milestones.map((m) =>
+                    m.id === milestone.id
+                      ? { ...m, status: 'disputed', lastTxHash: txHash ?? m.lastTxHash }
+                      : m
+                  ),
+                }
+          )
+        );
+        recordActivity({
+          escrowId: escrow.id,
+          escrowTitle: escrow.title,
+          type: 'dispute_raised',
+          actorAddress: wallet?.address ?? escrow.buyerAddress,
+          amountStroops: milestone.amountStroops,
+          tokenSymbol: escrow.tokenSymbol,
+          txHash,
+          dataSource: escrow.dataSource,
+        });
+        notify({ tone: 'info', title: 'Dispute raised — awaiting arbiter resolution', txHash });
+      } catch (err) {
+        notify({
+          tone: 'error',
+          title: 'Dispute failed',
+          detail: err instanceof Error ? err.message : 'Transaction failed.',
+        });
+      } finally {
+        setBusyAction(null);
+      }
+    },
+
+    async onResolveDispute(escrow, milestone, releaseToVendor) {
+      setBusyAction(`ms-${milestone.onChainIndex}`);
+      try {
+        let txHash: string | undefined;
+        if (escrow.dataSource === 'testnet') {
+          if (!wallet || escrow.onChainEscrowId === null) {
+            throw new Error('Connect the arbiter Freighter wallet to resolve this dispute.');
+          }
+          const res = await resolveDisputeOnChain(
+            wallet.address,
+            escrow.onChainEscrowId,
+            milestone.onChainIndex,
+            releaseToVendor
+          );
+          txHash = res.txHash;
+        }
+        updateEscrowList(escrow.dataSource, (prev) =>
+          prev.map((e) => {
+            if (e.id !== escrow.id) return e;
+            const nextMilestones: MilestoneRecord[] = e.milestones.map((m) =>
+              m.id === milestone.id
+                ? {
+                    ...m,
+                    status: releaseToVendor ? 'released' : 'refunded',
+                    settledAt: new Date().toISOString(),
+                    lastTxHash: txHash ?? m.lastTxHash,
+                  }
+                : m
+            );
+            const allSettled = nextMilestones.every(
+              (m) => m.status === 'released' || m.status === 'refunded'
+            );
+            const allReleased = nextMilestones.every((m) => m.status === 'released');
+            const anyDisputed = nextMilestones.some((m) => m.status === 'disputed');
+            return {
+              ...e,
+              releasedAmountStroops: releaseToVendor
+                ? e.releasedAmountStroops + milestone.amountStroops
+                : e.releasedAmountStroops,
+              refundedAmountStroops: !releaseToVendor
+                ? e.refundedAmountStroops + milestone.amountStroops
+                : e.refundedAmountStroops,
+              status: allSettled
+                ? allReleased
+                  ? 'completed'
+                  : 'closed'
+                : anyDisputed
+                ? 'disputed'
+                : 'funded',
+              milestones: nextMilestones,
+            };
+          })
+        );
+        recordActivity({
+          escrowId: escrow.id,
+          escrowTitle: escrow.title,
+          type: releaseToVendor ? 'milestone_released' : 'milestone_refunded',
+          actorAddress: wallet?.address ?? escrow.arbiterAddress ?? escrow.buyerAddress,
+          amountStroops: milestone.amountStroops,
+          tokenSymbol: escrow.tokenSymbol,
+          txHash,
+          dataSource: escrow.dataSource,
+        });
+        notify({
+          tone: 'success',
+          title: releaseToVendor
+            ? 'Dispute resolved — released to vendor'
+            : 'Dispute resolved — refunded to buyer',
+          txHash,
+        });
+      } catch (err) {
+        notify({
+          tone: 'error',
+          title: 'Dispute resolution failed',
           detail: err instanceof Error ? err.message : 'Transaction failed.',
         });
       } finally {

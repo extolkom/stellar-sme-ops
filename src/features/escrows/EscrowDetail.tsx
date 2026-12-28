@@ -37,6 +37,12 @@ export interface MilestoneActionHandlers {
   onRelease: (escrow: EscrowRecord, milestone: MilestoneRecord) => Promise<void>;
   onApproveAndRelease: (escrow: EscrowRecord, milestone: MilestoneRecord) => Promise<void>;
   onRefund: (escrow: EscrowRecord, milestone: MilestoneRecord) => Promise<void>;
+  onRaiseDispute: (escrow: EscrowRecord, milestone: MilestoneRecord) => Promise<void>;
+  onResolveDispute: (
+    escrow: EscrowRecord,
+    milestone: MilestoneRecord,
+    releaseToVendor: boolean
+  ) => Promise<void>;
   onSyncFromChain: (escrow: EscrowRecord) => Promise<void>;
 }
 
@@ -79,6 +85,10 @@ export function EscrowDetail({
 
   const isBuyer = !walletAddress || escrow.dataSource === 'sample' || walletAddress === escrow.buyerAddress;
   const isVendor = !walletAddress || escrow.dataSource === 'sample' || walletAddress === escrow.vendorAddress;
+  const isArbiter = Boolean(
+    escrow.arbiterAddress &&
+      (escrow.dataSource === 'sample' || walletAddress === escrow.arbiterAddress)
+  );
 
   async function confirmSubmit() {
     if (!submitModalMilestone) return;
@@ -442,11 +452,49 @@ export function EscrowDetail({
                         </button>
                       )}
 
+                      {funded &&
+                        escrow.arbiterAddress &&
+                        (isBuyer || isVendor) &&
+                        (m.status === 'pending' ||
+                          m.status === 'submitted' ||
+                          m.status === 'approved') && (
+                          <button
+                            type="button"
+                            onClick={() => handlers.onRaiseDispute(escrow, m)}
+                            disabled={busyAction !== null}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:bg-rose-50 disabled:opacity-60"
+                          >
+                            <ShieldAlert className="h-3.5 w-3.5" />
+                            Dispute
+                          </button>
+                        )}
+
                       {m.status === 'disputed' && (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-600">
-                          <ShieldAlert className="h-3.5 w-3.5" />
-                          Awaiting arbiter
-                        </span>
+                        isArbiter ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handlers.onResolveDispute(escrow, m, false)}
+                              disabled={busyAction !== null}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-orange-200 bg-orange-50 px-2.5 py-1.5 text-xs font-semibold text-orange-700 hover:bg-orange-100 disabled:opacity-60"
+                            >
+                              Refund Buyer
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handlers.onResolveDispute(escrow, m, true)}
+                              disabled={busyAction !== null}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-60"
+                            >
+                              Release to Vendor
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-600">
+                            <ShieldAlert className="h-3.5 w-3.5" />
+                            Awaiting arbiter
+                          </span>
+                        )
                       )}
                     </div>
                   </div>

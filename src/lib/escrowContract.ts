@@ -41,6 +41,36 @@ function requireEscrowContractId(): string {
   return id;
 }
 
+const CONTRACT_ERROR_MESSAGES: Record<number, string> = {
+  1: 'Escrow not found on-chain.',
+  2: 'Invalid milestone count or mismatched due dates (must be 1–25 milestones).',
+  3: 'Every milestone amount must be greater than zero.',
+  4: 'Invalid parties: buyer, vendor, and arbiter must all be distinct addresses.',
+  5: 'Action is not allowed in the escrow’s current status.',
+  6: 'Invalid milestone index.',
+  7: 'Action is not allowed for the milestone’s current status.',
+  8: 'Escrow has already been funded.',
+  9: 'Escrow must be funded first.',
+  10: 'Connected wallet is not authorized for this action.',
+  11: 'Arithmetic overflow detected.',
+  12: 'Insufficient token balance for this transaction.',
+  13: 'Buyer refund is only allowed after the milestone due date passes (and only while Pending).',
+  14: 'An arbiter must be configured on this escrow to raise or resolve disputes.',
+  15: 'Evidence URI exceeds the 128-byte on-chain limit.',
+};
+
+function formatContractError(rawMessage: string, method: string): Error {
+  const match = rawMessage.match(/Error\(Contract,\s*#(\d+)\)/i);
+  if (match) {
+    const code = Number(match[1]);
+    const friendly = CONTRACT_ERROR_MESSAGES[code];
+    if (friendly) {
+      return new Error(`${friendly} (Contract error #${code} in ${method})`);
+    }
+  }
+  return new Error(rawMessage);
+}
+
 async function submitContractCall<T = unknown>(
   sourceAddress: string,
   method: string,
@@ -59,13 +89,21 @@ async function submitContractCall<T = unknown>(
     .setTimeout(60)
     .build();
 
-  const prepared = await server.prepareTransaction(builtTx);
+  let prepared;
+  try {
+    prepared = await server.prepareTransaction(builtTx);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw formatContractError(msg, method);
+  }
+
   const signedXdr = await signTestnetTransaction(prepared.toXDR(), sourceAddress);
   const signedTx = TransactionBuilder.fromXDR(signedXdr, STELLAR_CONFIG.networkPassphrase);
 
   const sendResponse = await server.sendTransaction(signedTx);
   if (sendResponse.status === 'ERROR') {
-    throw new Error(`Soroban RPC rejected transaction (${method}).`);
+    const detail = sendResponse.errorResult?.toXDR('base64') ?? '';
+    throw formatContractError(`Soroban RPC rejected transaction (${method}). ${detail}`, method);
   }
 
   let getResponse = await server.getTransaction(sendResponse.hash);
@@ -201,6 +239,90 @@ export async function refundMilestoneOnChain(
     nativeToScVal(escrowId, { type: 'u64' }),
     nativeToScVal(milestoneIndex, { type: 'u32' }),
   ]);
+}
+
+export async function raiseDisputeOnChain(
+  caller: string,
+  escrowId: bigint,
+  milestoneIndex: number
+): Promise<TxResult> {
+  return submitContractCall(caller, 'raise_dispute', [
+    new Address(caller).toScVal(),
+    nativeToScVal(escrowId, { type: 'u64' }),
+    nativeToScVal(milestoneIndex, { type: 'u32' }),
+  ]);
+}
+
+export async function resolveDisputeOnChain(
+  arbiter: string,
+  escrowId: bigint,
+  milestoneIndex: number,
+  releaseToVendor: boolean
+): Promise<TxResult> {
+  return submitContractCall(arbiter, 'resolve_dispute', [
+    nativeToScVal(escrowId, { type: 'u64' }),
+    nativeToScVal(milestoneIndex, { type: 'u32' }),
+    nativeToScVal(releaseToVendor, { type: 'bool' }),
+  ]);
+}
+
+export async function fetchEscrowCountFromChain(sourceAddress: string): Promise<bigint> {
+  const contractId = requireEscrowContractId();
+  const server = getSorobanServer();
+  const contract = new Contract(contractId);
+  const account = await server.getAccount(sourceAddress);
+
+  const tx = new TransactionBuilder(account, {
+    fee: '1000',
+    networkPassphrase: STELLAR_CONFIG.networkPassphrase,
+  })
+    .addOperation(contract.call('escrow_count'))
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim) || !sim.result?.retval) {
+    throw new Error('Failed to read escrow_count from Soroban RPC.');
+  }
+  return BigInt(scValToNative(sim.result.retval) as bigint | number);
+}
+
+/**
+ * Loads all existing on-chain escrows from `1..=escrow_count()` via read-only RPC simulations.
+ */
+export async function fetchAllEscrowsFromChain(sourceAddress: string): Promise<EscrowRecord[]> {
+  const count = await fetchEscrowCountFromChain(sourceAddress);
+  const results: EscrowRecord[] = [];
+  for (let i = count; i >= 1n; i--) {
+    try {
+      const partial = await fetchEscrowFromChain(sourceAddress, i);
+      if (partial.onChainEscrowId === undefined || partial.onChainEscrowId === null) continue;
+      const id = `chain-${partial.onChainEscrowId.toString()}`;
+      results.push({
+        id,
+        organizationId: 'live-testnet',
+        contractId: partial.contractId ?? STELLAR_CONFIG.escrowContractId,
+        onChainEscrowId: partial.onChainEscrowId,
+        title: `On-Chain Escrow #${partial.onChainEscrowId.toString()}`,
+        description: null,
+        buyerAddress: partial.buyerAddress ?? '',
+        vendorAddress: partial.vendorAddress ?? '',
+        arbiterAddress: partial.arbiterAddress ?? null,
+        tokenAddress: partial.tokenAddress ?? STELLAR_CONFIG.defaultTokenContractId,
+        tokenSymbol:
+          partial.tokenAddress === STELLAR_CONFIG.defaultTokenContractId ? 'XLM' : 'TOKEN',
+        totalAmountStroops: partial.totalAmountStroops ?? 0n,
+        releasedAmountStroops: partial.releasedAmountStroops ?? 0n,
+        refundedAmountStroops: partial.refundedAmountStroops ?? 0n,
+        status: partial.status ?? 'created',
+        dataSource: 'testnet',
+        milestones: partial.milestones ?? [],
+      });
+    } catch {
+      // Skip unreadable/archived IDs without aborting the entire list
+    }
+  }
+  return results;
 }
 
 function mapEscrowStatus(raw: unknown): EscrowStatus {
