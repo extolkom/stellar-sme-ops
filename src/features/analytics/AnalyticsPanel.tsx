@@ -13,6 +13,7 @@ import {
 } from 'recharts';
 import type { EscrowRecord } from '../../types/domain';
 import {
+  computeFinancialSummary,
   computeMilestoneStatusBreakdown,
   computeMonthlyActivity,
   computeVendorSpend,
@@ -41,6 +42,16 @@ function formatCompact(val: number): string {
 }
 
 export function AnalyticsPanel({ escrows, compact = false }: AnalyticsPanelProps) {
+  const summary = computeFinancialSummary(escrows);
+  const totalMilestones = escrows.reduce((acc, e) => acc + e.milestones.length, 0);
+  const settledMilestones = escrows.reduce(
+    (acc, e) =>
+      acc + e.milestones.filter((m) => m.status === 'released' || m.status === 'refunded').length,
+    0
+  );
+  const completionRate =
+    totalMilestones > 0 ? Math.round((settledMilestones / totalMilestones) * 100) : 0;
+
   const monthlyData = computeMonthlyActivity(escrows).map((item) => ({
     month: item.month,
     Committed: stroopsToChartNumber(item.committedStroops),
@@ -75,7 +86,61 @@ export function AnalyticsPanel({ escrows, compact = false }: AnalyticsPanelProps
   }
 
   return (
-    <div className={`grid gap-5 ${compact ? 'lg:grid-cols-5' : 'lg:grid-cols-2'}`}>
+    <div className="space-y-5">
+      {!compact && (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              Total Escrow Volume
+            </div>
+            <div className="mt-2 text-xl font-semibold text-slate-900 tabular-nums">
+              {formatStroopsToAmount(summary.totalCommittedStroops)} XLM
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              {escrows.length} agreement{escrows.length === 1 ? '' : 's'}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              Currently Locked
+            </div>
+            <div className="mt-2 text-xl font-semibold text-indigo-700 tabular-nums">
+              {formatStroopsToAmount(summary.totalLockedStroops)} XLM
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              Pending: {formatStroopsToAmount(summary.pendingObligationsStroops)} XLM
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              Funds Released
+            </div>
+            <div className="mt-2 text-xl font-semibold text-emerald-700 tabular-nums">
+              {formatStroopsToAmount(summary.totalReleasedStroops)} XLM
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              {summary.completedEscrowCount} completed agreement
+              {summary.completedEscrowCount === 1 ? '' : 's'}
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+            <div className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
+              Completion Rate
+            </div>
+            <div className="mt-2 text-xl font-semibold text-slate-900 tabular-nums">
+              {completionRate}%
+            </div>
+            <div className="mt-0.5 text-xs text-slate-500">
+              {settledMilestones} of {totalMilestones} milestones settled
+            </div>
+          </div>
+        </div>
+      )}
+
+      <div className={`grid gap-5 ${compact ? 'lg:grid-cols-5' : 'lg:grid-cols-2'}`}>
       {/* Monthly Committed vs Released */}
       <div
         className={`animate-fade-up rounded-2xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${
@@ -223,6 +288,7 @@ export function AnalyticsPanel({ escrows, compact = false }: AnalyticsPanelProps
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -8,6 +8,29 @@ export interface WalletSession {
   isTestnet: boolean;
 }
 
+export type WalletErrorCode = 'cancelled' | 'unavailable' | 'network_mismatch' | 'unknown';
+
+export class WalletConnectionError extends Error {
+  readonly code: WalletErrorCode;
+
+  constructor(code: WalletErrorCode, message: string) {
+    super(message);
+    this.name = 'WalletConnectionError';
+    this.code = code;
+  }
+}
+
+function isUserRejection(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes('reject') ||
+    lower.includes('declin') ||
+    lower.includes('cancel') ||
+    lower.includes('denied') ||
+    lower.includes('closed')
+  );
+}
+
 /**
  * Checks whether the Freighter browser extension is reachable.
  */
@@ -22,27 +45,44 @@ export async function checkFreighterInstalled(): Promise<boolean> {
 
 /**
  * Requests user permission and returns the connected Freighter account & network info.
- * Fails cleanly if the user rejects or Freighter is missing.
+ * Distinguishes user cancellation, missing extension, network mismatch, and real errors.
  */
 export async function connectFreighter(): Promise<WalletSession> {
-  const connected = await freighterApi.isConnected();
+  let connected;
+  try {
+    connected = await freighterApi.isConnected();
+  } catch {
+    throw new WalletConnectionError(
+      'unavailable',
+      'Freighter wallet extension is not available in this browser.'
+    );
+  }
+
   if (!connected?.isConnected) {
-    throw new Error(
-      'Freighter wallet extension not detected. Install Freighter and switch to Testnet.'
+    throw new WalletConnectionError(
+      'unavailable',
+      'Freighter wallet extension not detected. Install Freighter and switch to Stellar Testnet.'
     );
   }
 
   const access = await freighterApi.requestAccess();
   if (access.error) {
-    throw new Error(access.error.message || 'Freighter access request was rejected.');
+    const msg = access.error.message || 'Wallet connection cancelled.';
+    if (isUserRejection(msg)) {
+      throw new WalletConnectionError('cancelled', 'Wallet connection cancelled.');
+    }
+    throw new WalletConnectionError('unknown', msg);
   }
   if (!access.address) {
-    throw new Error('Freighter did not return a public address.');
+    throw new WalletConnectionError('cancelled', 'Wallet connection cancelled.');
   }
 
   const netDetails = await freighterApi.getNetworkDetails();
   if (netDetails.error) {
-    throw new Error(netDetails.error.message || 'Could not read Freighter network details.');
+    throw new WalletConnectionError(
+      'unknown',
+      netDetails.error.message || 'Could not read network details from Freighter.'
+    );
   }
 
   const passphrase = netDetails.networkPassphrase || '';
@@ -63,9 +103,20 @@ export async function signTestnetTransaction(
 ): Promise<string> {
   const netDetails = await freighterApi.getNetworkDetails();
   if (netDetails.error) {
-    throw new Error(netDetails.error.message || 'Could not verify Freighter network.');
+    throw new WalletConnectionError(
+      'unknown',
+      netDetails.error.message || 'Could not verify Freighter network.'
+    );
   }
-  assertTestnetPassphrase(netDetails.networkPassphrase);
+
+  try {
+    assertTestnetPassphrase(netDetails.networkPassphrase);
+  } catch {
+    throw new WalletConnectionError(
+      'network_mismatch',
+      'Please switch your Freighter wallet to Stellar Testnet before signing.'
+    );
+  }
 
   const signed = await freighterApi.signTransaction(xdr, {
     networkPassphrase: STELLAR_CONFIG.networkPassphrase,
@@ -73,10 +124,14 @@ export async function signTestnetTransaction(
   });
 
   if (signed.error) {
-    throw new Error(signed.error.message || 'Transaction signing was cancelled or failed.');
+    const msg = signed.error.message || 'Transaction signing cancelled.';
+    if (isUserRejection(msg)) {
+      throw new WalletConnectionError('cancelled', 'Transaction signing cancelled.');
+    }
+    throw new WalletConnectionError('unknown', msg);
   }
   if (!signed.signedTxXdr) {
-    throw new Error('Freighter returned an empty signed transaction XDR.');
+    throw new WalletConnectionError('cancelled', 'Transaction signing cancelled.');
   }
 
   return signed.signedTxXdr;

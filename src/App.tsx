@@ -16,7 +16,11 @@ import {
 import { STELLAR_CONFIG } from './lib/stellar';
 import { formatStroopsToAmount } from './lib/amounts';
 import { computeFinancialSummary } from './lib/analytics';
-import { connectFreighter, type WalletSession } from './lib/freighter';
+import {
+  connectFreighter,
+  WalletConnectionError,
+  type WalletSession,
+} from './lib/freighter';
 import {
   approveAndReleaseOnChain,
   approveMilestoneOnChain,
@@ -138,10 +142,36 @@ export function App() {
         await loadLiveEscrows(session.address);
       }
     } catch (err) {
+      if (err instanceof WalletConnectionError) {
+        if (err.code === 'cancelled') {
+          notify({
+            tone: 'info',
+            title: 'Wallet connection cancelled.',
+            detail: 'You can continue exploring or connect Freighter anytime.',
+          });
+          return;
+        }
+        if (err.code === 'unavailable') {
+          notify({
+            tone: 'info',
+            title: 'Freighter extension not found',
+            detail: err.message,
+          });
+          return;
+        }
+        if (err.code === 'network_mismatch') {
+          notify({
+            tone: 'info',
+            title: 'Switch Freighter to Testnet',
+            detail: err.message,
+          });
+          return;
+        }
+      }
       notify({
         tone: 'error',
-        title: 'Wallet connection failed',
-        detail: err instanceof Error ? err.message : 'Unable to connect Freighter.',
+        title: 'Unable to connect wallet',
+        detail: err instanceof Error ? err.message : 'Please try again.',
       });
     } finally {
       setConnecting(false);
@@ -964,19 +994,18 @@ export function App() {
       )}
 
       {dataMode === 'live' && !contractConfigured && (
-        <div className="border-b border-sky-200 bg-sky-50">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs text-sky-900">
-            <span>
-              <strong>Testnet contract not configured yet.</strong> Set{' '}
-              <code className="rounded bg-sky-100 px-1 font-mono">VITE_ESCROW_CONTRACT_ID</code>{' '}
-              after running <code className="rounded bg-sky-100 px-1 font-mono">scripts/deploy-testnet.ps1</code>.
+        <div className="border-b border-slate-200 bg-slate-50">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2 px-5 py-2 text-xs text-slate-700">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <span className="h-2 w-2 rounded-full bg-amber-500" />
+              Stellar Testnet escrow service is not yet linked on this deployment.
             </span>
             <button
               type="button"
               onClick={() => setDataMode('sample')}
-              className="cursor-pointer font-semibold underline underline-offset-2"
+              className="cursor-pointer font-semibold text-slate-900 underline underline-offset-2 hover:text-emerald-700"
             >
-              Preview with Sample Data
+              Switch to Sample Preview →
             </button>
           </div>
         </div>
